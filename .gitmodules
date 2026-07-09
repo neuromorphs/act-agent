@@ -1,0 +1,3 @@
+[submodule "act2dag"]
+	path = act2dag
+	url = git@github.com:neuromorphs/act2dag.git
