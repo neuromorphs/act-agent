@@ -5,7 +5,8 @@
 > sessions so they can answer questions and edit `.act` code without re-reading the
 > upstream docs from scratch.
 >
-> **Primary sources** (read + distilled on 2026-07-06):
+> **Primary sources** (read + distilled on 2026-07-06, re-verified against the
+> installed toolchain on 2026-07-21):
 > - ACT language docs: https://avlsi.csl.yale.edu/act/doku.php?id=language:start
 > - Standard library: https://github.com/asyncvlsi/stdlib
 > - Stdlib docs index: https://avlsi.csl.yale.edu/act/doku.php?id=stdlib:start
@@ -17,6 +18,18 @@
 > To refresh the wiki copies, any DokuWiki page can be fetched raw via
 > `...doku.php?do=export_raw&id=<namespace:page>` (e.g. `language:langs:chp`). A Node
 > script pattern is in the "Re-fetching docs" appendix.
+>
+> **The ACT toolchain is installed** in this environment (`$ACT_HOME=/opt/actflow`,
+> binaries on `$PATH` under `/opt/actflow/bin`: `actsim`, `prsim`, `prs2net`,
+> `prs2sim`, `chp2prs`, `synth2`, `interact`, `aflat`, `actflat`, `v2act`/`sv2act`,
+> `prs2cells`, `dflowmap`, ...). The standard library is installed under
+> `$ACT_HOME/act` (so `import std::channel; open std::channel;` resolves `e1of2`
+> out of the box). The netlist-level tools (`prs2net`/`prs2sim`/`techgen`/...) need a
+> technology selected via the `$ACT_TECH` environment variable (e.g.
+> `ACT_TECH=generic` or `ACT_TECH=sky130`); `actsim` runs without it.
+> **Caveat:** the tools are under active/early development, so some *correct* usages
+> still crash them. Verified claims below are marked as such; minimal reproducers for
+> known tool bugs live under `/workspace/testcases/`.
 
 ---
 
@@ -43,7 +56,6 @@
 20. [Gotchas & footguns](#20-gotchas--footguns)
 21. [Cheat-sheet](#21-cheat-sheet)
 22. [Appendix: re-fetching docs](#22-appendix-re-fetching-docs)
-23. [Local workspace context](#23-local-workspace-context)
 
 ---
 
@@ -73,23 +85,36 @@ selection can be overridden per-process-type via a `-cnf=file.conf` config file,
 **File extensions:** `.act` normally. Use `.actx` if the file relies on the C preprocessor
 (`#line` directives, `#define` macros); ACT understands `#line`.
 
-**Tools** (not installed in this sandbox, but this is the ecosystem the code targets):
+**Tools** (installed at `/opt/actflow/bin`; `actsim`/`prsim`/`aflat`/`actflat` need no
+config, netlist tools need `ACT_TECH`):
 - `actsim` — high-level (CHP/dataflow) + mixed simulator; consumes `log()`/`assert()`.
-- `prsim` — production-rule / gate-level simulator.
-- `prs2net` (a.k.a. `netgen`) — PRS → SPICE/transistor netlist.
-- `chp2prs` — CHP → circuit (uses the `refine` convention).
-- `interact` — interactive driver.
-- Environment: `$ACT_HOME` (install root), `$ACT_PATH` (colon-separated project search
-  path). Import search order: current dir → `$ACT_PATH` → `$ACT_HOME/act`.
+  Note: a top-level process with *no* CHP/dataflow body produces no simulation output
+  and exits cleanly (it has nothing to step). Feed it commands on stdin, e.g.
+  `printf 'step 100\nquit\n' | actsim -t 1ns file.act top`.
+- `prsim` — production-rule / gate-level simulator. Operates on a `.sim` file produced
+  by `prs2sim` (it does **not** read `.act` directly). Flow:
+  `prs2sim file.act out.sim` → `prsim -r out.sim`.
+- `prs2net` — PRS → SPICE/transistor netlist. (Historically aliased `netgen`; the
+  binary here is `prs2net`.)
+- `chp2prs`/`synth2` — CHP → circuit (uses the `refine` convention).
+- `aflat`/`actflat` — flatten/elaborate an `.act` file (good for checking that a file
+  parses & elaborates without running a sim).
+- `interact` — interactive driver over an `.act` file.
+- Environment: `$ACT_HOME` (install root, here `/opt/actflow`), `$ACT_PATH`
+  (colon-separated project search path), `$ACT_TECH` (technology name for netlist
+  tools, e.g. `generic` or `sky130`). Import search order: current dir → `$ACT_PATH`
+  → `$ACT_HOME/act`. The installed stdlib ships under `$ACT_HOME/act`, so
+  `import std::channel;` works with no extra setup.
 
 ---
 
 ## 2. File anatomy, imports, namespaces
 
 ```act
-import "std/channel.act";   // path-based import
-import std::data;           // namespace import → std/data/_all_.act or std/data.act
+import std::channel;        // namespace import → std/channel/_all_.act (then std/channel.act)
+import std::data;           // namespace import → std/data/_all_.act (then std/data.act)
 open std::channel;          // bring names into scope (also un-exports gating)
+open std::data;             //   ...and the data types (d1of2, dualrail, ...)
 
 // global signals (Global namespace) — declared at outermost scope
 bool Reset, Reset_;
@@ -100,6 +125,16 @@ namespace mylib {
 
 mylib::buffer b;            // instantiate at top level (only allowed in Global ns)
 ```
+
+> **Imports + `open` in practice (verified against the installed stdlib):** to use a
+> stdlib channel/data type like `e1of2` or `d1of2` *bare* (un-qualified), you must
+> both **import** the namespace it lives in **and** **`open`** it — `import` alone
+> only makes the namespace reachable via its fully-qualified name (`std::channel::e1of2`).
+> Two equivalent idioms both work: the path-based `import "std/channel.act";` followed
+> by `open std::channel;`, or the namespace form `import std::channel;` followed by
+> `open std::channel;`. (`import std;` then `open std::channel; open std::data;` also
+> works, pulling in the whole `std` tree.) Forgetting the `open` gives
+> `Could not find specified type: e1of2`.
 
 **Imports** must be at the very top of the file. Re-importing the same file in the same
 or an outer scope is silently skipped. `import foo;` looks for `foo/_all_.act` then
@@ -168,11 +203,18 @@ chan(int)  c;  // send or receive
 chan!(int) o;  // send only
 chan?(int) i;  // receive only
 ```
-> **The `(...)` around a channel's payload type is mandatory.** This holds for a bare type
-> name and for a parameterized builtin alike: `chan?(op_t)`, `chan!(int<W>)`,
-> `chan?(addr_t)`, `chan!(enum<4>)`. Writing `chan?op_t` or `chan!int<W>` (no parens) is a
-> **parse error**. Only the bare defaults `chan` / `chan!` / `chan?` may omit them (payload
-> then defaults to `int<32>`).
+> **The `(...)` around a channel's payload type is mandatory — in the installed
+> toolchain even a bare `chan`/`chan?`/`chan!` with NO payload is a parse error.**
+> This holds for a bare type name and for a parameterized builtin alike:
+> `chan?(op_t)`, `chan!(int<W>)`, `chan?(addr_t)`, `chan!(enum<4>)`. Writing
+> `chan?op_t` or `chan!int<W>` (no parens) is a **parse error**. Unlike what the
+> upstream wiki loosely suggests, the bare defaults `chan` / `chan!` / `chan?`
+> (payload omitted, “defaulting to `int<32>`”) **do not parse** in the current
+> parser either — you must always spell the payload, e.g. `chan(int)` /
+> `chan!(int)` / `chan?(int)` (and `chan(int)` is the true default-width channel).
+> If you want the implicit `int<32>` payload, write `chan(int)` explicitly. (The
+> wiki's “bare `chan` defaults to `int<32>`” wording describes the *type* semantics
+> of `chan` without `<...>`, not a parser feature you can rely on in source.)
 For user-defined types, port *members* can carry 5 forms so `T?`/`T!` propagate correctly:
 `bool d0` (none), `bool! d0`, `bool? d0`, `bool?! d0` (`?`→`?`, `!`→`!`),
 `bool!? d0` (`?`→`!`, `!`→`?`). See `e1of2` in the stdlib.
@@ -256,6 +298,10 @@ defenum myenum { ADD, SUB, MULT };      // ADD=0, SUB=1, MULT=2
 x := myenum.SUB;                        // access constants via type name
 defenum e2 : int { A, B, C };           // ":int" permits int<->enum assignment (discouraged)
 ```
+> **`defenum` ends with a `;`** (it is a top-level *declaration*, not a body with a
+> `{ }`). Omitting the trailing `;` is a parse error in the current parser — unlike
+> `defproc`/`defcell`/`deftype`/`defchan`, whose definition ends at its closing `}`
+> with no `;`. (`defptype` likewise ends with `;`.)
 
 **Channel type** — implements a built-in `chan`, provides send/receive methods (see §18
 for the full `e1of2` example). `self` = the value sent/received; `selfack` = the value
@@ -332,7 +378,14 @@ x[0](.d1=xd1, .d0=xd0);
 **Syntactic replication** (the universal loop) — `(sym id : range : body)`:
 - `range` is `N` (means `0..N-1`) or `lo..hi`.
 - `sym` is the separator placed *between* copies (empty, `;`, `,`, `[]`, `&`, `|`, `+`, `*`, `^`).
-- **No trailing separator** is emitted — this trips people up constantly.
+- **The body of a structural replication ends with `;`** — the last item in the
+  replicated body carries a trailing `;`, exactly as each *unrolled* copy would (the
+  wiki shows `(i : 9 : b[i].R = b[i+1].L;)` with the `;` inside the parens). The
+  separator-between-copies (`sym`) is separate from this body terminator. Dropping the
+  trailing `;` in a structural replication is a **parse error** (`Expecting token '.',
+  got ')'` or `... 'xsparse_range', got ')'`). For the CHP/HSE/PRS/dataflow *forms*
+  below (where `sym` is `;`, `,`, `&`, `|`, `+`, `*`, `^`), the body has **no** trailing
+  separator — the separator goes *between* copies only.
 
 ```act
 (i : 9 : fa[i].co = fa[i+1].ci;)              // core: connections (empty separator)
@@ -489,16 +542,21 @@ prefix on the string *immediately before* a value. See §17 for the exact rules 
 common pitfall. Also `warn(str)`, `assert(expr, str)`, and `log_st()` / `log_p(...)` /
 `log_nl()` for building one line across calls.
 
-**chp-txt** — same semantics, friendlier syntax (one `chp`/`chp-txt` per process):
+**chp-txt** — same semantics as CHP, friendlier syntax (one `chp`/`chp-txt` per
+process; you cannot have both). Internally `chp-txt` is parsed exactly like `chp`, so the
+**`;` is a SEPARATOR, not a terminator** — every block's *last* statement has **no**
+trailing `;` (a stray `;` before `}` is a parse error), exactly as in `chp`. This is the
+opposite of C/C++, whose syntax `chp-txt` otherwise mimics, so it is the #1 `chp-txt`
+footgun:
 ```act
 chp-txt {
   forever {
-    recv(L, x);                       // == L?x        (send(X,e) == X!e)
-    if (x > 0) { send(R, x); }        // if(G){S} == [G->S [] else->skip]
-    select { case g1: S1; else: S2 }  // == [ g1->S1 [] else->S2 ]
+    recv(L, x);                       // == L?x        (send(X,e) == X!e)        -- ; here
+    if (x > 0) { send(R, x) }         // if(G){S} == [G->S [] else->skip]  -- NO ; here
+    select { case g1: S1; else: S2 }  // == [ g1->S1 [] else->S2 ]       -- NO ; here
     // arb_select {...} for non-deterministic; while(G){...}; do{...}while(G); wait-for(c)
-  }
-}
+  }                                  // NO ; after the forever body
+}                                    // NO ; after the chp-txt block
 ```
 
 ---
@@ -668,20 +726,31 @@ Not subtyping — different implementations of the same parent are **not** inter
 - **Body is the union** of parent + child. Classic use: abstract CHP parent, concrete PRS
   child:
   ```act
-  defproc buffer (chan?(bool) l; chan!(bool) r) { bool x; chp { *[ l?x; r!x ] } }
+  defproc buffer (chan?(enum<2>) l; chan!(enum<2>) r) { enum<2> x; chp { *[ l?x; r!x ] } }
   defproc wchb <: buffer () { prs { ... } }   // a specific circuit for the same buffer
   ```
 
 **Overrides** `+{ ... }` — replace a parent's port/local type with an implementation of it:
 ```act
+defproc buffer (chan?(enum<2>) l; chan!(enum<2>) r) { enum<2> x; chp { *[ l?x; r!x ] } }
 defproc wchb <: buffer()
-+{ e1of2 l, r; }        // l,r were chan(bool) in parent; now the concrete e1of2 channel
++{ e1of2 l, r; }        // l,r were chan(enum<2>) in parent; now the concrete e1of2 channel
 { prs { ... } }
 ```
 Rules: overridden names must exist in parent; must be user-defined types; no array
 specifiers or direction flags in the block (direction inherited); whole array overridden if
 the parent name was an array; conditional/templated instances are checked-for-existence
 before applying. Add *extra* template params to an instance with `type<...>+ id;`.
+
+> **The parent port type must be one the override *implements*.** In the installed
+> stdlib, `e1of2 <: e1of<2> <: chan(enum<2>)` — so the override `+{ e1of2 l, r; }` is
+> only legal against a parent port typed `chan?(enum<2>)` / `chan!(enum<2>)` (or the
+> direction-less `chan(enum<2>)`), **not** `chan?(bool)`. The upstream wiki says
+> `e1of2` “implements a `chan(bool)`” loosely; in the real type lattice it implements
+> `chan(enum<2>)` (and `enum<2> ≡ int<1>`), so a `chan?(bool)` parent port rejects the
+> override with `Illegal override; the new type doesn't implement the original. Original:
+> chan(bool)?  New: e1of2`. Write the parent with `chan?(enum<2>)` (and an `enum<2>`
+> local for the CHP value) to match.
 
 ---
 
@@ -762,10 +831,15 @@ defproc stack (chan(int)? in; chan(int)! out) {
 >   (`macro pop(int res) { out?res }` stores into the caller's variable) and mutate struct
 >   fields of a passed-in argument (`a.base := 0`). Pass in the caller's own locals and let
 >   the macro fill them.
-> - **Structs (`deftype`) can have macros too, but no channel ports** — a struct macro can
->   only touch the struct's own data members + its params, so it cannot perform channel
->   sends/receives. Use a `defproc` (which owns the channels) when the macro must
->   communicate, and pass any needed scratch variables as parameters.
+> - **Structs (`deftype`) can have macros too.** A `deftype` macro can touch the
+>   struct's own data members + its params. Note that a `deftype` *can* in fact declare
+>   channel-type fields (the wiki's "data types can only have data ports" rule applies to
+>   the *data-type* category, i.e. types that implement a built-in `int`/`bool`), so a
+>   struct macro *can* reference a channel field of its own struct — but only if that
+>   channel was declared as a member of the struct (not the enclosing process's locals).
+>   The reliable pattern when a macro must communicate over a channel is still to put it
+>   in a `defproc` (which owns the channels as ports) and pass any scratch state through
+>   the macro's parameter list.
 
 **External functions** — declared, not defined; implemented in C, loaded from a `.so`:
 ```act
@@ -829,9 +903,12 @@ bool a;  a @ [sigtype = SIG_POWER];            // instance attributes
 
 ## 18. Standard library tour
 
-Install: set `$ACT_HOME`, then `make install` (drops files under `$ACT_HOME/act`, on the
-default search path). Import everything commonly needed via `import std::data; import
-std::channel;` etc. — see each dir's `_all_.act`. Full offline copy: `act-reference/stdlib/`.
+The standard library is **already installed** under `$ACT_HOME/act` (here
+`/opt/actflow/act`) in this environment, on the default search path — no `make install`
+needed. (The sources live at `act-reference/stdlib/` if you want to read them; to install
+into a different `$ACT_HOME`, run `make install` there.) Import what you need via
+`import std::data; import std::channel;` etc. — see each dir's `_all_.act`. Full offline
+copy: `act-reference/stdlib/`.
 
 ### `globals.act` (Global namespace)
 ```act
@@ -975,11 +1052,17 @@ defcell INVX4 <: szinv<2>() { }
 
 - **Equality is `=`, not `==`**, in ACT expressions/guards. Boolean and/or are single
   `&`/`|` (not `&&`/`||`).
-- **Semicolons are SEPARATORS, not terminators — *inside* CHP/HSE/PRS/dataflow &
-  replication.** The *last* statement in such a body (or a `[ ]`/`*[ ]`/`( )` block) has
-  **no** trailing `;` — a stray `;` right before `]`, `)`, or `}` is a parse error. But a
-  statement *followed* by more code **does** need a `;`, including a whole `*[...]`/`[...]`
-  block: `*[...loop1...]; *[...loop2...]`. `(; i:4: x[i]:=0)` likewise emits no trailing `;`.
+- **Semicolons are SEPARATORS, not terminators — *inside* CHP/HSE/dataflow &
+  the `sym`-sep forms of replication (`;`,`,`,`&`,`|`,`+`,`*`,`^`).** The *last* statement
+  in such a body (or a `[ ]`/`*[ ]`/`( )` block) has **no** trailing `;` — a stray `;`
+  right before `]`, `)`, or `}` is a parse error. But a statement *followed* by more
+  code **does** need a `;`, including a whole `*[...]`/`[...]` block:
+  `*[...loop1...]; *[...loop2...]`. `(; i:4: x[i]:=0)` likewise emits no trailing `;`.
+  **`prs`/`spec` use *whitespace* (newline) between sibling rules/directives** — neither
+  `;` nor `,` is accepted between them; `sizing`, like CHP/dataflow, uses `;` as a
+  separator with no trailing `;`.
+  **Exception: a structural replication `(i:N: <stmts>)` in a `defproc` body keeps the
+  trailing `;`** on its last statement (see §7).
 - **The `defproc` *structural* body uses the OPPOSITE rule: `;` is a C-style TERMINATOR.**
   Every instance decl, connection, and local declaration ends with `;` — *including the
   last one*. But a language/construction sub-block (`chp{}`, `prs{}`, `[ ]`, `*[ ]`, `( )`)
@@ -990,8 +1073,9 @@ defcell INVX4 <: szinv<2>() { }
   but the *definition* must carry the `()`.
 - **Channel payload parens are mandatory**: `chan?(T)` / `chan!(T)`, including
   `chan?(int<W>)` and `chan?(some_enum_t)`. `chan?T` or `chan!int<W>` (no parens) is a
-  parse error. Only bare `chan`/`chan!`/`chan?` may omit them (payload defaults to
-  `int<32>`).
+  parse error. In the current parser **even the bare defaults `chan`/`chan!`/`chan?`
+  (payload omitted) do not parse** — always write the payload, e.g. `chan(int)` for the
+  default-width channel.
 - **Port list separators:** `;` separates groups of *different* types; `,` separates
   same-type names; there is **no trailing separator** after the last port
   (`... int<4> b)`, not `... int<4> b;)`). A missing `;`/`,` between ports (e.g. two
@@ -1021,7 +1105,8 @@ defcell INVX4 <: szinv<2>() { }
   its own **parameters** + the enclosing type's **ports/members**. Referencing a `defproc`
   local from a macro makes actsim flag an inaccessible variable; thread any scratch state
   through the parameter list (params are by-reference, so the macro can fill them). Struct
-  macros additionally have no channels. (See §16.)
+  macros can touch their own struct's data members (and, if the struct declares channel
+  fields, those) but still can't reach the enclosing process's locals. (See §16.)
 - **Dynamic channel arrays are illegal**; dynamic int arrays lower to memory.
 - **Strict typing**: `driver<4>` ≠ `driver<4,true>` even with a matching default. `enum` ≠
   `int` unless declared `defenum e : int`.
@@ -1047,7 +1132,9 @@ TEMPLATE          template<pint N; pbool f = true> defproc P(...) {}      instan
 INSTANTIATE       P p;   P p(a,b,c);   P p(.x=a,.y=b);   P arr[8];
 PUNCTUATION       header: ports ; or , separated, NO trailing sep;  defproc needs () even if empty
                   body: inst/conn/decl each end with ;  |  sub-blocks chp{}/prs{}/[ ]/*[ ] take NO ;
-                  inside chp/hse/prs/dflow: ; SEPARATES stmts (last stmt none)
+  inside chp/hse/dflow & sym-sep replication: ; SEPARATES stmts (last stmt none)
+                  prs/spec: whitespace between rules (no ; or ,)  | sizing: ; sep, no trailing
+                  structural replication (i:N: <stmts>;): KEEPS trailing ;
 CONNECT           a = b;   x[3..7] = y[0..4];   z = x # y;   z2 = {x,y};
 REPLICATE         (i:N: body)  (;i:N: s)  (,i:N: s)  (&i:N: e)  (|i:N: e)  (+i:N: e)
 SELECT/LOOP       [ g->S [] else->S ]     [| g->S |]     *[ g->S ]     *[S<-G]     [cond]
@@ -1085,15 +1172,5 @@ Language pages: `language:{start,introduction,types,types2,impl,interface,connec
 `git clone --depth 1 https://github.com/asyncvlsi/stdlib`.
 
 Other useful (not yet mirrored) topic namespaces referenced by the docs: `tools:` (actsim,
-prsim, netgen/prs2net, chp2prs), `config:` (netlist/runtime config), `asic:` (cells,
-timing), `stdoptions:` (common CLI flags like `-cnf`, `-ref`).
-
----
-
-## 23. Local workspace context
-
-**No ACT toolchain is installed in this sandbox** (`act`, `actsim`, `prsim`, `prs2net`,
-`chp2prs` are all absent; `$ACT_HOME` is unset). You can read/edit/reason about `.act` code
-and consult `act-reference/`, but you cannot compile or simulate here — the user does that
-in their own ACT install.
-
+prsim, prs2net, chp2prs), `config:` (netlist/runtime config), `asic:` (cells, timing),
+`stdoptions:` (common CLI flags like `-cnf`, `-ref`).
