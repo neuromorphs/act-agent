@@ -6,9 +6,10 @@ language.
    * Integer expressions: operators that are supported include ''+'', ''-'', ''*'', ''/'', and ''%'' for integer arithmetic operations, and ''&'', ''|'', and ''~'' for bit-wise logical operations between integers.
    * Boolean expressions can be constructed from Boolean variables, the constants ''true'' and ''false'', and the Boolean operators ''&'', ''|'', and ''~'' denoting the and, or, and negation operations respectively. (This is a departure from C, where and/or operations between conditions use ''&&'' and ''||''.)
    * Numerical expressions can be compared using ''<'', ''< ='', ''>'', ''>='', ''='', and ''!='' for the operators less than, less than or equal to, greater than, greater than or equal to, equal to, and not equal to respectively.
-   * The query expression ''(e ? e1 : e2)'' behaves like the C operator. The result is ''e1'' if ''e'' is true, and ''e2'' otherwise.
+   * The query expression ''(e ? e1 : e2)'' behaves like the C operator. ''e'' has to be of Boolean type. The result is ''e1'' if ''e'' is true, and ''e2'' otherwise. The types of ''e1'' and ''e2'' must be compatible (both integers, both Booleans, both the same structure, or both the same enumeration).
    * Logical shift operators are ''<<'' (left shift),  ''>>'' (logical right shift), and the arithmetic right shift operator ''>>>''.
    * Bit operations: For a variable ''x'', the value ''x{b..a}'' extracts bits ''b'' through ''a'' (both included, with ''b'' at least ''a''). Both ''b'' and ''a'' must be constants (or computed by parameters, i.e. constants after expansion). The syntax ''x{a}'' is syntactic sugar for ''x{a..a}'', and extracts one bit from ''x''. Note that ''b'' must be at least ''a''; for example ''x{3..2}'' corresponds to two bits, but ''x{2..3}'' is not a valid reference.
+   * Bit operations can also be applied to a parenthesized expression. For example, ''(x+y){3..2}'' would extract the specified bits from the result of ''x+y''.
    * Concatenation: Given a set of expressions, ''{e1,e2,e3,...,eN}'' concatenates the bits of the expressions to form a wide result.
 
 Expressions can also include function calls, with the usual function
@@ -110,6 +111,59 @@ chp {
 </code>
 
 Now the right hand side of the first assignment takes ''x'' and ''1'' and does the subtraction that was expected. The second assignment, on the other hand, takes the bit-pattern for ''-1'' (this turns out to be ''1''), and adds it to ''y''! In other words, ''x-1'' and ''x+(-1)'' are not the same because of the way the bit-width rules operate. If you have any doubts, the ''int(...)'' operator can be used to specify the bit-width.
+
+
+There are other scenarios that can also be unexpected. For example:
+<code act>
+int<4> x;
+int<8> y;
+...
+chp {
+   ...
+   y := x - 1;
+   ...
+}
+</code>
+If ''x'' is zero, then ''x-1'' would have the bit pattern ''11111'', which is the five-bit representation of ''-1'' in two's complement notation. However, ''y'' is an eight bit value, so even with two's complement representation this would be viewed as a positive number.
+
+=== Flagging potentially suspicious scenarios ===
+
+ACT can flag the last example with a warning, if you use the ''-Wchp_bw_check:on'' command-line option. While this option doesn't check constants (i.e. the ''(-1)'' example above), what it does check is that the bit-width of any subtraction or complement operation is at least as large as required by the enclosing context. So the example
+<code act>
+int<4> x;
+int<8> y;
+...
+chp {
+   ...
+   y := x - 1;
+   ...
+}
+</code>
+would trigger the warning
+<code>
+WARNING: Subtraction operation needs bitwidth 8, but has bitwidth 5
+  Left argument: x
+  Right argument: 0x1
+</code>
+
+This points out that the subtraction operation ''(x-1)'' will produce a result that is five bits in all cases. However, it is used in a context where 8 bits are needed. In this context, the result will be zero-extended to 8 bits. Note that this may in fact be what was intended, which is why this is a user-controlled warning that can be turned on to double-check CHP expressions.
+
+Similarly, the following program:
+<code act>
+int<4> x;
+int<8> y;
+...
+chp {
+   ...
+   y := ~x;
+   ...
+}
+</code>
+will trigger the warning
+<code>
+WARNING: Complement operation needs bitwidth 8, but has bitwidth 4
+ Sub-expression: x
+</code>
 
 ==== Conversion from/to integer to/from pure structures ====
 

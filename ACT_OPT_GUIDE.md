@@ -45,7 +45,7 @@ is built around. From the CHP wiki page itself:
 > circuit modules. Internal parallelism where the two statements do not write a
 > variable that is read by the other can use the `,` separator.
 
-The compiler checks this *invariant* (`act/lang_chp.cc::_check_concurrent_conflicts`:
+The compiler checks this *invariant* (`act/act/lang_chp.cc::_check_concurrent_conflicts`:
 two `,` branches may not have one writing what the other reads/writes) but it
 will **never** rewrite your `;` into a `,` for you. That rewrite is the author's
 job. This guide is the playbook.

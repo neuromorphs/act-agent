@@ -144,21 +144,22 @@ The ratio will be computed using parameters in the netlist section of the ACT [[
 
 ===== Low leak addition on channel length =====
 
-In some technologies, the minimum length devices have extremely high leakage. To avoid using these, you can specify an adjustment that will be added to the length to avoid this case. This adjustment is only applied to minimum length devices.
+In some technologies, the minimum length devices have extremely high leakage, but this is allowed by the foundry to get faster gates in limited use cases. However, by default, it is not a good idea to use such devices for ordinary production rules.
 
-For adding a specified additional length to the minimum length of your transistors, activate ''leak_adjust''.
+To support this, the netlist configuration file includes an add-on for minimum length devices called the leakage adjustment parameter. This quantity is automatically added to minimum length devices only. 
+The ''prs* { ... }''  annotation is used to indicate that this leakage adjustment add-on parameter should be turned off. Additionally, the sizing body can also be used to turn this off by setting ''leak_adjust'' to zero.
 
 <code act>
 prs {
   in => out-
 }
 sizing {
-   leak_adjust <- 1;
+   leak_adjust <- 0;
    out{-1}
 }
 </code>
 
-To configure how much is added add this line to the configuration 
+To configure the default leakage adjustment value, add this line to the configuration 
 
 <code>
 # add to length for leakage management [used if l=min length]

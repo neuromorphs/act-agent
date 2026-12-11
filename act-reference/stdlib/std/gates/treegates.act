@@ -18,6 +18,8 @@
  *
  **************************************************************************
  */
+import std::cells;
+
 namespace std {
 
 export namespace gates {
@@ -73,7 +75,6 @@ defproc ortree (bool? in[N]; bool out)
           i = i + 2;
         ]
         sizing {
-          leak_adjust <- 1; 
           p_n_mode <- 1;
           tmp[end+j]{-1}
         }
@@ -95,7 +96,6 @@ defproc ortree (bool? in[N]; bool out)
   ]
   [isinv ->
   sizing {
-    leak_adjust <- 1; 
     p_n_mode <- 1;
     out{-1}
   }
@@ -154,7 +154,6 @@ defproc andtree (bool? in[N]; bool out)
           i = i + 2;
         ]
         sizing {
-          leak_adjust <- 1; 
           p_n_mode <- 1;
           tmp[end+j]{-1}
         }
@@ -176,7 +175,6 @@ defproc andtree (bool? in[N]; bool out)
   ]
   [isinv ->
   sizing {
-    leak_adjust <- 1; 
     p_n_mode <- 1;
     out{-1}
   }
@@ -228,7 +226,6 @@ defproc ctree (bool? in[N]; bool out)
           i = i + 2;
         ]
         sizing {
-          leak_adjust <- 1; 
           p_n_mode <- 1;
           tmp[end+j]{-1}
         }
@@ -248,7 +245,6 @@ defproc ctree (bool? in[N]; bool out)
   [isinv -> 
   sizing {
     p_n_mode <- 1;
-    leak_adjust <- 1; 
     out{-1}
   }
   ]
@@ -273,37 +269,31 @@ defproc sigbuf_gen (bool in; bool out[N])
 	(i:N-1:out[i+1]=out[0];)
 	[ N < 4 ->
 	  sizing {
-	    leak_adjust <- 1;
 	    p_n_mode <- PNRAT;
 	    _out {-1}; out[0] {-2}
 	  }
 	 [] N >= 4 & N < 6 -> 
           sizing {
-            leak_adjust <- 1; 
 	    p_n_mode <- PNRAT;
       	    _out {-1}; out[0] {-4}
          }
 	 [] N = 6 ->
           sizing {
-            leak_adjust <- 1; 
 	    p_n_mode <- PNRAT;
 	    _out {-2}; out[0] {-6,2}
          }
 	 [] N >= 7 & N < 10 ->
           sizing {
-            leak_adjust <- 1; 
 	    p_n_mode <- PNRAT;
       	    _out {-2}; out[0] {-8,2}
          }
 	 [] N >= 10 & N < 14 ->
           sizing {
-            leak_adjust <- 1; 
 	    p_n_mode <- PNRAT;
       	    _out {-3}; out[0] {-12,3}
          }
 	 [] else ->
           sizing {
-            leak_adjust <- 1; 
 	    p_n_mode <- PNRAT;
       	    _out {-4}; out[0] {-16,4}
 	  }
@@ -330,30 +320,16 @@ defproc sigbuf_gen (bool in; bool out[N])
 export defproc sigbuf <: sigbuf_gen<0> () { }
 export defproc sigbufa <: sigbuf_gen<1> () { }
 
-export defcell xor2 (bool? in[2]; bool! out)
-{
-   bool _in0, _in1;
-   prs {
-     in[0] => _in0-
-     in[1] => _in1-
-
-    [keeper=2] ~in[1] & ~_in0 | ~_in1 & ~in[0] -> out+
-     _in1 & _in0 | in[1] & in[0] -> out-
-   }
-   sizing { _in0{-1}; _in1{-1}; out{-1} }
-}
-
 template <pint N> 
 defproc xortree_t (bool? in[N]; bool out)
 {
     { N > 0 : "Need positive no. of inputs to gate" };
 
     [ N=1 -> in[0] = out; 
-    []N=2 -> xor2 x(in,out);
-    []N>2 -> bool outx[2]; 
-             xortree_t <N/2>     x0(in[0..(N/2)-1],outx[0]);
-             xortree_t <N-(N/2)> x1(in[(N/2)..N-1],outx[1]);
-             xor2 x(outx, out);
+    []N=2 -> std::cells::XOR2X1 x(in[0],in[1],out);
+    []N>2 -> xortree_t <N/2>     x0(in[0..(N/2)-1]);
+             xortree_t <N-(N/2)> x1(in[(N/2)..N-1]);
+             std::cells::XOR2X1 x(x0.out, x1.out, out);
     ]
 }
 

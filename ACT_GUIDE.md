@@ -5,31 +5,36 @@
 > sessions so they can answer questions and edit `.act` code without re-reading the
 > upstream docs from scratch.
 >
-> **Primary sources** (read + distilled on 2026-07-06, re-verified against the
-> installed toolchain on 2026-07-21):
+> **Primary sources** (read + distilled on 2026-07-06; wiki and stdlib re-checked on
+> 2026-12-11 against the installed toolchain):
 > - ACT language docs: https://avlsi.csl.yale.edu/act/doku.php?id=language:start
 > - Standard library: https://github.com/asyncvlsi/stdlib
 > - Stdlib docs index: https://avlsi.csl.yale.edu/act/doku.php?id=stdlib:start
 >
 > **Offline copies live in this repo:**
-> - `act-reference/wiki/` — raw wiki markup for every language page (`language__*.txt`)
-> - `act-reference/stdlib/` — full clone of `asyncvlsi/stdlib` (no `.git`)
+> - `act-reference/wiki/` — raw wiki markup for every language page (`language__*.txt`),
+>   plus the tool/config pages this guide relies on (`tools__*.txt`, `stdoptions__*.txt`,
+>   `config__*.txt`)
+> - `act-reference/stdlib/` — clone of `asyncvlsi/stdlib` at commit `b35bc2e`
+>   (2026-11-26), without `.git`
 >
 > To refresh the wiki copies, any DokuWiki page can be fetched raw via
 > `...doku.php?do=export_raw&id=<namespace:page>` (e.g. `language:langs:chp`). A Node
 > script pattern is in the "Re-fetching docs" appendix.
 >
-> **The ACT toolchain is installed** in this environment (`$ACT_HOME=/opt/actflow`,
-> binaries on `$PATH` under `/opt/actflow/bin`: `actsim`, `prsim`, `prs2net`,
+> **The ACT toolchain** is expected on `$PATH`, with `$ACT_HOME` pointing at the install
+> root. Binaries normally live in `$ACT_HOME/bin` (`actsim`, `prsim`, `prs2net`,
 > `prs2sim`, `chp2prs`, `synth2`, `interact`, `aflat`, `actflat`, `v2act`/`sv2act`,
-> `prs2cells`, `dflowmap`, ...). The standard library is installed under
-> `$ACT_HOME/act` (so `import std::channel; open std::channel;` resolves `e1of2`
-> out of the box). The netlist-level tools (`prs2net`/`prs2sim`/`techgen`/...) need a
-> technology selected via the `$ACT_TECH` environment variable (e.g.
-> `ACT_TECH=generic` or `ACT_TECH=sky130`); `actsim` runs without it.
-> **Caveat:** the tools are under active/early development, so some *correct* usages
-> still crash them. Verified claims below are marked as such; minimal reproducers for
-> known tool bugs live under `/workspace/testcases/`.
+> `prs2cells`, `dflowmap`, ...), the standard library in `$ACT_HOME/act` (so
+> `import std::channel; open std::channel;` resolves `e1of2` out of the box), and
+> technology configs in `$ACT_HOME/conf/<tech>`. Netlist tools default to the `generic`
+> technology; select another with an **attached** `-T<tech>` flag (e.g. `-Tsky130`) or
+> by exporting `ACT_TECH=sky130` *before* running.
+> **Caveat:** the tools are under active development, so some *correct* usages still
+> crash them. Claims marked "verified" below were re-run against the toolchain used for
+> this revision (2026-12-11); versions differ between installs. Upstream parser tests
+> live in the ACT/actflow source tree under `act/act/test`; this repo does not ship a
+> separate `testcases/` directory.
 
 ---
 
@@ -85,26 +90,40 @@ selection can be overridden per-process-type via a `-cnf=file.conf` config file,
 **File extensions:** `.act` normally. Use `.actx` if the file relies on the C preprocessor
 (`#line` directives, `#define` macros); ACT understands `#line`.
 
-**Tools** (installed at `/opt/actflow/bin`; `actsim`/`prsim`/`aflat`/`actflat` need no
-config, netlist tools need `ACT_TECH`):
+**Tools** (normally installed under `$ACT_HOME/bin`):
 - `actsim` — high-level (CHP/dataflow) + mixed simulator; consumes `log()`/`assert()`.
   Note: a top-level process with *no* CHP/dataflow body produces no simulation output
   and exits cleanly (it has nothing to step). Feed it commands on stdin, e.g.
-  `printf 'step 100\nquit\n' | actsim -t 1ns file.act top`.
-- `prsim` — production-rule / gate-level simulator. Operates on a `.sim` file produced
-  by `prs2sim` (it does **not** read `.act` directly). Flow:
-  `prs2sim file.act out.sim` → `prsim -r out.sim`.
-- `prs2net` — PRS → SPICE/transistor netlist. (Historically aliased `netgen`; the
-  binary here is `prs2net`.)
-- `chp2prs`/`synth2` — CHP → circuit (uses the `refine` convention).
-- `aflat`/`actflat` — flatten/elaborate an `.act` file (good for checking that a file
-  parses & elaborates without running a sim).
-- `interact` — interactive driver over an `.act` file.
-- Environment: `$ACT_HOME` (install root, here `/opt/actflow`), `$ACT_PATH`
-  (colon-separated project search path), `$ACT_TECH` (technology name for netlist
-  tools, e.g. `generic` or `sky130`). Import search order: current dir → `$ACT_PATH`
-  → `$ACT_HOME/act`. The installed stdlib ships under `$ACT_HOME/act`, so
-  `import std::channel;` works with no extra setup.
+  `printf 'step 100\nquit\n' | actsim -t 1ns file.act top`. The expected
+  `WARNING: ... substituting chp model (requested prs, not found)` lines are normal;
+  silence them with `-Wlang_subst:off`. `cycle` also works as a command.
+- `prsim` — production-rule / gate-level simulator (**deprecated** upstream in favour of
+  `actsim`). It reads a flattened PRS text file, not a `.sim` file: `aflat file.act >
+  file.prs` then `prsim -r file.prs` (`-r` disables readline, useful for piped scripts).
+  `aflat` only emits circuits that are instantiated at global scope, so the entry file
+  needs a top-level instance (e.g. `top t;`).
+- `prs2sim` — PRS → **switch-level** `.sim`/`.al` files for external simulators such as
+  irsim/cosmos, **not** for `prsim`. Its second argument is the *process name*, not the
+  output filename: `prs2sim file.act top` creates `top.sim` and `top.al`.
+- `prs2net` — PRS → SPICE/transistor netlist. (Historically aliased `netgen`; the binary
+  here is `prs2net`.) Invocation is `prs2net -p <proc> file.act`;
+  `-T<tech>` chooses a configuration directory (`-Tsky130`, not `-T sky130`).
+- `chp2prs`/`synth2` — CHP → circuit (uses the `refine` convention). Typical synthesis:
+  `synth2 -F decomp -p proc -o mid.act in.act`, then
+  `synth2 -F ring -ref=1 -C bd -p decomp_proc -o out.act mid.act`.
+- `aflat` — flatten global instances to a PRS text file (good for checking parse/elab).
+  `actflat -p <proc> file.act` is the hierarchical/instance dump.
+- `interact` — interactive driver over an `.act` file and the main ASIC-flow tool.
+- Environment: `$ACT_HOME` (install root), `$ACT_PATH` (colon-separated project search
+  path), `$ACT_TECH` (technology name; the library sets it to `generic` when no `-T` is
+  given, and reads it as the default if already exported), and `$ACT_STD_CMDLINE`
+  (space-separated standard ACT options applied to every tool invocation). Import search
+  order: current dir → `$ACT_PATH` → `$ACT_HOME/act`. The installed stdlib ships under
+  `$ACT_HOME/act`, so `import std::channel;` works with no extra setup.
+- Common ACT options (come before tool-specific options):
+  `-T<tech>` (attached), `-Dname=value` (define a global `pint`/`pbool`),
+  `-Wname:on|off` (warnings; comma-separated names accepted), `-ref=N` (refinement
+  level), `-cnf=file` (extra config), `-Vconfig` (config paths), `-log=file`.
 
 ---
 
@@ -328,6 +347,22 @@ adder<16> a2;   // full type is adder<16>, NOT just "adder"
 - `ptype` params pass **types** in; supply with `@Name` at instantiation (see §15).
 - No-parameter types are fully `Name<>` (angle brackets optional).
 - Group many params with a parameter struct (`defptype`) used as a template type.
+- **Non-strict template parameters** (new): separate them from strict ones with `|`.
+  Elements of one array may then have different non-strict values:
+  ```act
+  template<pint W | pint VAL>
+  defproc addbuf (chan?(int<W>) L; chan!(int<W>) R) { int<W> x; chp { *[ L?x; R!(x+VAL) ] } }
+
+  addbuf<8,17> mybuf[0..0];   // OK: W is strict, VAL is non-strict
+  addbuf<8,18> mybuf[1..1];   // same array, different non-strict value
+  ```
+  Caveats (verified): only **strict** parameters may appear in the port signature
+  (otherwise `Expressions in port parameter list can only use strict template parameters`);
+  the array is treated as sparse chunks even when dense; sub-array expressions cannot mix
+  element types; non-strict params are allowed on processes only (not on `deftype`,
+  `defchan`, `function`, or `interface`). With strict parameters the same declaration
+  fails with `Sparse array type error`. A loop such as
+  `(i:8: addbuf<8,17+i> mybuf[i..i];)` also works.
 
 Parameters make the language a compile-time metaprogramming system: loops/selections over
 `pint`/`pbool` change ports and structure. Because a type body may mutate its own `pint`s,
@@ -432,8 +467,10 @@ C-like, with these ACT specifics:
 - Boolean ops are **single** `&` `|` `~` (NOT `&&`/`||`). `true`/`false` constants.
 - Integer arith `+ - * / %`, bitwise `& | ~ ^`, shifts `<<` `>>` (logical) `>>>` (arith).
 - Compare `< <= > >= = !=` (note **`=`**, not `==`, for equality in expressions).
-- Ternary `(e ? e1 : e2)`.
+- Ternary `(e ? e1 : e2)`: `e` must be Boolean, and `e1`/`e2` must have compatible
+  types (both int, both bool, same struct, or same enum).
 - Bit extract `x{b..a}` (b ≥ a, both constants after expansion); `x{a}` = `x{a..a}`.
+  It also works on a parenthesized expression: `(x+y){3..2}` (new).
 - Concatenate `{e1,e2,...}` (bits joined, first = MSBs).
 - Conversions: `int(boolexpr)`→0/1; `int(intexpr, w)`→set width (truncate/zero-extend);
   `bool(intexpr)`→false iff 0. Struct↔int: `int(s)`, `mystruct(x)`.
@@ -459,7 +496,13 @@ C-like, with these ACT specifics:
 > **Footgun:** addition is *not* associative under these rules — `(a+b)+c` and `a+(b+c)`
 > can have different widths. And `x-1 ≠ x+(-1)` because `-1`'s minimal bit-pattern is `1`.
 > Use `int(expr, w)` to pin widths when it matters. A constant uses the *minimum* bits to
-> represent it (negatives are two's-complement-sized).
+> represent it (negatives are two's-complement-sized). Example: with `int<4> x` and
+> `int<8> y`, `y := x - 1` computes a 5-bit `11111` when `x=0`, then zero-extends to 31.
+>
+> **New warning:** `-Wchp_bw_check:on` flags subtraction/complement results whose width is
+> smaller than the enclosing context, e.g.
+> `WARNING: Subtraction operation needs bitwidth 8, but has bitwidth 5` for `y := x - 1`.
+> It does not check constants such as `x + (-1)`, and is off by default.
 
 Parameter/constant expressions evaluate at expansion time in 64-bit **signed** arithmetic;
 `int(realexpr)` is allowed only when the whole thing is a compile-time constant.
@@ -526,8 +569,14 @@ Loop guards may only use **local** variables (no globals, no ports, no probes).
   `[#A]; x := A`.
 
 **Dynamic vs static array indices:** `x[0]` (constant) maps to registers; `x[i]` (runtime
-`i`) is a **dynamic array** → must lower to memory. **Dynamic *channel* arrays are not
-allowed** — rewrite `I[c]?d` using a selection so the index is constant:
+`i`) is a **dynamic array**. Integer dynamic arrays lower to memory, except small arrays
+which the core library can rewrite as selection logic (config
+`act.decomp.mem_threshold`, default 16). **Dynamic *channel* accesses are now rewritten
+automatically** by the ACT core library — `I[c]?d` with runtime `c` elaborates with a
+warning (`Dynamic channel arrays are automatically re-written.`), not an error. The
+rewrite is the explicit selection below; writing it yourself is still the clearest style,
+and it shows the circuit the tool generates (which can be cheaper than a memory for small
+arrays). Silence/control the warning with `-Wdynamic_channel_access:off`:
 ```act
 *[ C?c; [ ([] i : N : c = i -> I[i]?d) ]; O!d ]
 ```
@@ -539,8 +588,9 @@ allowed** — rewrite `I[c]?d` using a selection so the index is constant:
 `log(item, item, ...)` — **not** `printf`: it prints its arguments in order (string
 literals verbatim, expressions as values); `%x`/`%b`/`%d`/`%u` set the radix **only** as a
 prefix on the string *immediately before* a value. See §17 for the exact rules — this is a
-common pitfall. Also `warn(str)`, `assert(expr, str)`, and `log_st()` / `log_p(...)` /
-`log_nl()` for building one line across calls.
+common pitfall. Also `warn(str)`, `assert(expr, str)`, and `log_st("")` /
+`log_p(...)` / `log_nl("")` for building one line across calls (the dummy argument is
+required by the parser but ignored; see §17).
 
 **chp-txt** — same semantics as CHP, friendlier syntax (one `chp`/`chp-txt` per
 process; you cannot have both). Internally `chp-txt` is parsed exactly like `chp`, so the
@@ -621,7 +671,10 @@ en -> @mid-                          // @label = named internal node (shared net
 ~@mid & a0 -> b0-                    // @label may only be the FIRST var in an AND-chain
 ```
 **Grouping:** `tree { ... }` (share syntactically-common vars), `subckt { ... }` (group
-rules into one cell), `prs * { ... }` (apply leakage adjustment to whole process).
+rules into one cell), `prs * { ... }` (**turn OFF** leakage adjustment for the whole
+process). Leakage adjustment is ON by default; the `*` disables it. This matters only
+when `net.leakage_adjust` is nonzero in the selected technology config
+(`$ACT_HOME/conf/<tech>/prs2net.conf`); many technologies set it to 0.
 
 **State-conditioned PRS** (advanced — from stdlib `ideal_arbiter`):
 ```act
@@ -688,7 +741,7 @@ prs { in => out- }
 sizing {
   unit_n <- 20;      // optional: set unit n-transistor width (lambda)
   p_n_mode <- 1;     // use optimal (asymmetric) p/n ratio for cyclic control logic
-  leak_adjust <- 1;  // add config length to minimum-length devices (leakage)
+  leak_adjust <- 0;  // wiki form for disabling leakage adjustment; see caveat below
   out {-1};          // pull-DOWN of "out" = 1× unit drive (pull-up auto-sized by p/n ratio)
   d {-5,lvt,2 ; +4,lvt,2}   // -pulldown / +pullup: strength, flavor, fingers
   (; i:10: o[i]{-1})        // replication allowed
@@ -696,6 +749,13 @@ sizing {
 ```
 Manually sized rules ignore `sizing` (with a warning). Very powerful combined with the
 implementation relation (define `INVX1 <: szinv<1>()`, etc.).
+
+> **Leakage-adjustment caveat (verified 2026-12-11).** Upstream docs say setting
+> `leak_adjust <- 0` in a `sizing` body turns leakage adjustment off, but in the
+> 2026-12 toolchain it did **not**: with a custom `net.leakage_adjust=3`, `prs { }` still
+> emitted the longer minimum-length devices (`L=3`), while `prs * { }` correctly emitted
+> the normal-length devices. Treat `prs *` as the reliable way to disable it; use the
+> `sizing` directive only if you verify the resulting netlist.
 
 ### refine — swap an abstract body for a structural one
 `refine { <any ACT body> }` provides an alternative implementation (instances/PRS) that
@@ -741,6 +801,23 @@ Rules: overridden names must exist in parent; must be user-defined types; no arr
 specifiers or direction flags in the block (direction inherited); whole array overridden if
 the parent name was an array; conditional/templated instances are checked-for-existence
 before applying. Add *extra* template params to an instance with `type<...>+ id;`.
+
+**Variant overrides** (new) — when a parent process has **non-strict** template params,
+an implementation can provide different bodies for specific non-strict values. Put the
+variants after the implementation's `{ ... }` body:
+```act
+template<pint W | pint VAL>
+defproc addbuf (chan?(int<W>) L; chan!(int<W>) R) { int<W> x; chp { *[ L?x; R!(x+VAL) ] } }
+
+defproc impl_addbuf <: addbuf() {
+  /* default implementation */
+}
+| addbuf<W,4> => { /* overrides when VAL = 4 */ }
+| addbuf<W,8> => { /* overrides when VAL = 8 */ }
+```
+Each variant body is a normal ACT body (instances/locals/etc.) merged only for matching
+non-strict parameter values; the `|` is the variant-selection syntax. This is how you give
+array elements with different non-strict params different implementations.
 
 > **The parent port type must be one the override *implements*.** In the installed
 > stdlib, `e1of2 <: e1of<2> <: chan(enum<2>)` — so the override `+{ e1of2 l, r; }` is
@@ -809,14 +886,22 @@ See `math/fxp.act` (`fixpoint<A,B>`, Q(A,B) format) for a full worked example.
 
 **Macros** — CHP *fragments* substituted in place (may have side effects), any user type:
 ```act
-defproc stack (chan(int)? in; chan(int)! out) {
-  methods {
+defproc stack (chan(int) in; chan(int) out) {   // directionless: see note below
+  int x;                        // locals/instances/connections first...
+  chp { *[ in?x; out!x ] }      // ...then the language body...
+  methods {                     // ...and `methods` MUST be the last item in the body
     macro push(int val) { in!val }             // or: chp-txt { send(in,val) }
     macro pop(int res)  { out?res }
   }
 }
-// use: s.push(5);  s.pop(x);
+// use from another process:  stack s; s.push(5);  s.pop(x);
 ```
+> **Methods and macro calls (verified).** `methods { ... }` is only accepted at the very
+> end of a `defproc`/`defcell` body (the grammar is `{ def_body [methods_body] }`); putting
+> a `chp { }` after `methods` is a parse error. Macros are invoked **on an instance**
+> (`s.push(5)`), not bare and not via `self` — `self.push(5)` reports "The identifier
+> `self` does not exist in the current scope", and a bare `push(5)` reports "missing a
+> method name".
 
 > **Macro scope is restricted — this is a real footgun (verified against actsim).** A
 > macro body may reference **only (a) its own parameters and (b) the enclosing type's
@@ -840,6 +925,13 @@ defproc stack (chan(int)? in; chan(int)! out) {
 >   The reliable pattern when a macro must communicate over a channel is still to put it
 >   in a `defproc` (which owns the channels as ports) and pass any scratch state through
 >   the macro's parameter list.
+> - **Channel directions are seen from the caller.** In a macro invoked as
+>   `instance.m(...)`, a `chan?(T)` port cannot be used for `?`+receive and a `chan!(T)`
+>   port cannot be used for `!`+send; actsim reports `Receive operation on an output
+>   channel` / `Send operation on an input channel`. The workaround is to declare the
+>   channel **directionless** (`chan(int) c`) in the owning process, or reverse the
+>   directions in the macro body. Directionless internal channels and ordinary `bool`
+>   ports work normally.
 
 **External functions** — declared, not defined; implemented in C, loaded from a `.so`:
 ```act
@@ -869,9 +961,19 @@ ${ "i has value ", i };            // verbose log (shown with -Vconfig)
 - `log(item, item, ...)` prints ONE line. It is **not** `printf` — there is no positional
   substitution. Arguments are emitted in order: **string literals print verbatim**,
   **expressions print their value** (booleans as `0`/`1`; default radix is decimal).
-- `warn(str)`; `assert(expr, str)` (prints/fails when `expr` is false).
-- `log_st()` starts a line, `log_p(item, ...)` appends (same syntax as `log`), `log_nl()`
-  ends it — for composing one line across several statements.
+- `warn(str)` prints a warning. Only string literals are printed; an expression argument
+  is replaced by the literal text `[cannot print expressions]` (use `log` if you need the
+  value). `assert(expr, rest...)` checks the first argument and, if false, prints the
+  remaining arguments as a message and breaks/exits per the warning mode.
+- `log_st(dummy)` starts a line (prints the standard prefix), `log_p(item, ...)` appends
+  (same syntax as `log`, no trailing newline), and `log_nl(dummy)` ends the line. Both
+  `log_st` and `log_nl` **require one dummy argument** (e.g. `log_st("")`,
+  `log_nl("")`) because the parser needs at least one argument; the dummy's contents are
+  ignored. Verified: `log_st("line: ")` prints the prefix only (not `line: `), while
+  `log_p("A", a, "B")` appends `A<a>B`; `log_nl("!")` prints only the newline.
+  ```
+  log_st(""); log_p("value=", v); log_nl("")
+  ```
 
 **Radix control in `log`/`log_p` — the #1 logging pitfall (verified against actsim).**
 `%x` (hex), `%b` (binary), `%d` (signed), `%u` (unsigned) are **radix-mode prefixes**,
@@ -893,6 +995,16 @@ log("%x", "w=0x", w)                    // ✗ standalone "%x": w prints DECIMAL
 log("w=0x%x", w)                        // ✗ "%x" mid-string prints literally; w decimal
 ```
 
+> **Warning controls (new/refreshed).** ACT tools accept `-Wname:on` / `-Wname:off`
+> (comma-separated names allowed, `all:on`/`all:off`). Relevant names:
+> `lang_subst` (the "substituting chp model" warning, on by default),
+> `dynamic_channel_access` (auto-rewrite warning, on by default),
+> `chp_bw_check` (subtraction/complement width check, off by default),
+> `empty_select`, `no_local_driver`, `shadow`, `dup_pass`, `double_expand`.
+> Also `-Dname=value` defines a global `pint`/`pbool`, and `-T<tech>` is attached
+> (`-Tsky130`, not `-T sky130`). `$ACT_STD_CMDLINE` injects standard options into every
+> ACT-tool invocation.
+
 **Attributes** (tool-defined, listed in config):
 ```act
 prs { [attrib1=v1; attrib2=v2] a & b -> c- }   // production-rule attributes
@@ -903,12 +1015,14 @@ bool a;  a @ [sigtype = SIG_POWER];            // instance attributes
 
 ## 18. Standard library tour
 
-The standard library is **already installed** under `$ACT_HOME/act` (here
-`/opt/actflow/act`) in this environment, on the default search path — no `make install`
-needed. (The sources live at `act-reference/stdlib/` if you want to read them; to install
+The standard library is normally installed under `$ACT_HOME/act`, on the default
+search path — no `make install` needed. (The sources live at `act-reference/stdlib/`,
+refreshed to upstream commit `b35bc2e` 2026-11-26, if you want to read them; to install
 into a different `$ACT_HOME`, run `make install` there.) Import what you need via
 `import std::data; import std::channel;` etc. — see each dir's `_all_.act`. Full offline
-copy: `act-reference/stdlib/`.
+copy: `act-reference/stdlib/`. Some ACT-flow installs also include extras not in the
+upstream stdlib repo: `$ACT_HOME/act/sim/` (sources/sinks/scoreboards/rand/file) and
+`$ACT_HOME/act/syn/`.
 
 ### `globals.act` (Global namespace)
 ```act
@@ -932,15 +1046,20 @@ Naming: `e`=enable, `a`=ack, `v`=valid field, `r`=resets holding a token. Push c
   `bdbool`, `bd_memaddr<M>` (mem interface: 0=write/1=read/2=RMW), `pull_bd`, transition-
   signalling `ts_bd`/`ts_bdbool`, four-state `ledr`/`xledr`.
 
-This file is the canonical example of writing `defchan` with all methods. Abbreviated:
+This file is the canonical example of writing `defchan` with all methods. The full
+method set lives in `gen_e1of` (the `e1of<N>`/`e1of1`/`e1of2`... names are thin
+inheritance shortcuts). Abbreviated:
 ```act
-defchan e1of2 <: chan(bool) (bool?! t, f; bool!? e) {
+template<pbool reset; pint V; pint N>
+defchan gen_e1of <: chan(enum<N>) (std::data::d1of?!<N> d; bool!? e) {
   methods {
     send_init { ... }  set { ... }  send_up { [~e] }  send_rest { ...; [e] }
     recv_init { e- }   get { ... }  recv_up { e- }     recv_rest { ...; e+ }
-    recv_probe = (t|f);        // send_probe = (...) for passive-sender channels
+    recv_probe = (|i:N:d.d[i]); // send_probe = (...) for passive-sender channels
   }
 }
+export defchan e1of <: gen_e1of<false,0> () { }
+export defchan e1of2 <: e1of<2> (bool?! t, f) { d.d[0]=f; d.d[1]=t; }  // no new methods
 ```
 Method roles: send = `set` (drive data / indicate ready) → `send_up` (sync) → `send_rest`
 (finish handshake); receive = `get` (read value, may peek) → `recv_up` (sync) → `recv_rest`;
@@ -954,15 +1073,19 @@ Method roles: send = `set` (drive data / indicate ready) → `send_up` (sync) �
 
 ### `std::gates` (`std/gates/`) — parameterized gate trees
 `ortree<N,invert>`, `andtree<N,invert>`, `ctree<N,invert>` (completion C-element tree),
-`xortree<N,invert>`, `sigbuf<N>`/`sigbufa<N>` (1→N buffer with fanout-based sizing),
-`xor2`, and `decoder<K>` (K→2^K, recursively split). These are the best examples of
+`xortree<N,invert>` (now built from `std::cells::XOR2X1`), `sigbuf<N>`/`sigbufa<N>` (1→N
+buffer with fanout-based sizing), and `decoder<K>` (K→2^K, recursively split). These are
+the best examples of
 **algorithmic hardware generation** (mutating `pint`s, dynamically extending `bool tmp[]`,
 emitting `prs`+`sizing` in loops).
 
 ### `std::cells` (`std/cells.act`) — technology-independent standard cells
 `INVX1/2/4/8`, `BUFX2/4`, `NAND*/NOR*/AND*/OR*`, `XOR2X1`, `MUX2X1`, `AOI*/OAI*`, `MAJ3X1`,
-`HAX1`/`FAX1` (half/full adder), `TBUF*`, `LATCH*`, `TIEHI/TIELO`, `CLKBUF*`. Great template
-for the `defcell` + `prs *` + `sizing` + implementation-relation (`szinv<nf>`) idiom.
+`HAX1`/`FAX1` (half/full adder), `TBUF*`, `TIEHI/TIELO`, `CLKBUF*`. As of the 2026-11
+stdlib refresh the cells use plain `prs { ... }` and rely on the default leakage
+adjustment (no more `prs *`), and `LATCHLO`/`LATCHHI` are now `defcell`s (the old
+process-based versions are commented out for reference). Great template for the `defcell`
++ `prs` + `sizing` + implementation-relation (`szinv<nf>`) idiom.
 
 ### `std::arb` (`std/arb.act`) — non-deterministic selection
 `buf_arbiter`, `ideal_arbiter` (Seitz cross-coupled NANDs + filter, `mk_excllo`), and
@@ -985,6 +1108,8 @@ for the `defcell` + `prs *` + `sizing` + implementation-relation (`szinv<nf>`) i
 ### `std::delay_elements` (`std/delay_lines.act`), `math::*` (`math/`)
 Delay buffers with timing specs; `math::carry_save_adder<N>`, `math::fixpoint<A,B>`
 (operator overloading), `math::sint<W>` (signed int built on fixpoint), misc helpers.
+The 2026-11 refresh added `fixpoint::eq` so `=` on `fixpoint`/`sint` compares values
+(previously only `ne`/ordering were available).
 
 ---
 
@@ -1035,7 +1160,7 @@ defproc adder (e1of2 a[N], b[N]; e1of2 s[N]) {
 
 **Concise cell via implementation relation + sizing:**
 ```act
-defproc inv (bool? A; bool! Y) { prs * { A => Y- } }
+defproc inv (bool? A; bool! Y) { prs { A => Y- } }
 template<pint nf> defproc szinv <: inv() {
   [ nf=0 -> sizing { Y {-1} } [] else -> sizing { Y {-2*nf,svt,nf} } ]
 }
@@ -1071,6 +1196,12 @@ defcell INVX4 <: szinv<2>() { }
 - **A parameterless process still needs empty `()`**: `defproc tb () { ... }`, never
   `defproc tb { ... }` (parse error). Instantiating a no-param type is fine bare (`Foo f;`),
   but the *definition* must carry the `()`.
+- **`methods { ... }` must be the LAST item in a process/cell body** (after locals,
+  instances, connections and `chp`/`prs`/`hse` blocks). Putting `chp` after `methods` is a
+  parse error. Invoke macros on an instance (`s.push(x)`), not bare and not via `self`.
+  A macro can reach only its parameters + the owning type's ports/members, cannot declare
+  temporaries, and sees channel directions from the caller's perspective (use a
+  directionless `chan(T)` if it needs both directions). (See §16.)
 - **Channel payload parens are mandatory**: `chan?(T)` / `chan!(T)`, including
   `chan?(int<W>)` and `chan?(some_enum_t)`. `chan?T` or `chan!int<W>` (no parens) is a
   parse error. In the current parser **even the bare defaults `chan`/`chan!`/`chan?`
@@ -1099,7 +1230,8 @@ defcell INVX4 <: szinv<2>() { }
   verbatim, expressions as values). `%x`/`%b`/`%d`/`%u` are radix prefixes that work only at
   the **start of the string immediately before a value** (`log("%xv=0x", v)`); a `%`
   mid-string prints literally, and a standalone `"%x"` arg is ignored. Repeat the prefix
-  before every value you want in that radix. (See §17.)
+  before every value you want in that radix. `log_st("")`/`log_nl("")` need a dummy
+  argument (ignored); `log_st` only prints the prefix. (See §17.)
 - **Loop guards** in `*[...]` may only use local variables (no globals/ports/probes).
 - **Macros can't see process locals or declare temporaries** — a macro body reaches only
   its own **parameters** + the enclosing type's **ports/members**. Referencing a `defproc`
@@ -1107,9 +1239,23 @@ defcell INVX4 <: szinv<2>() { }
   through the parameter list (params are by-reference, so the macro can fill them). Struct
   macros can touch their own struct's data members (and, if the struct declares channel
   fields, those) but still can't reach the enclosing process's locals. (See §16.)
-- **Dynamic channel arrays are illegal**; dynamic int arrays lower to memory.
+- **Dynamic channel arrays are auto-rewritten, not illegal** (since the 2026 build):
+  `I[c]?d` with runtime `c` elaborates with a `Dynamic channel arrays are automatically
+  re-written.` warning; silence with `-Wdynamic_channel_access:off`. Small dynamic int
+  arrays may also be rewritten as selection logic instead of memory
+  (`act.decomp.mem_threshold`, default 16); larger ones lower to memory.
+- **Strict vs non-strict template params**: array elements must share all **strict**
+  params; only params after `|` may differ. Non-strict params cannot appear in ports and
+  are process-only. With strict params, differing elements give `Sparse array type error`.
 - **Strict typing**: `driver<4>` ≠ `driver<4,true>` even with a matching default. `enum` ≠
   `int` unless declared `defenum e : int`.
+- **Leakage adjustment is ON by default**; `prs * { ... }` turns it OFF for the whole
+  process. (The `sizing { leak_adjust <- 0; }` form documented upstream did *not* disable
+  it in the 2026-12 toolchain; prefer `prs *`.) It only changes devices when the selected
+  technology config has a nonzero `net.leakage_adjust`.
+- **`-T<tech>` takes its argument attached** (`-Tsky130`); `-T sky130` is parsed as no
+  technology and fails with `Could not open configuration file 'global.conf'`. Netlist
+  tools otherwise default to `generic`; you do *not* need to export `ACT_TECH`.
 - **Different implementations of one type don't connect** (linear `<:` chain required).
 - **Sparse-extending a by-name-connected array is forbidden**; extend before connecting or
   use element-wise connections.
@@ -1127,11 +1273,13 @@ defcell INVX4 <: szinv<2>() { }
 DECLARE           bool a;  int<8> x;  enum<4> e;  chan(int<8>) c;  pint N;
 DIRECTION         bool? in;  bool! out;  chan?(T) rx;  chan!(T) tx;   // payload parens REQUIRED
 TYPES             defproc P(...) {}   defcell C(...) {}   deftype D <: int<8> (...) {}
-                  defchan Ch <: chan(bool) (...) {}   defenum E {A,B}   defptype PS(pint a;)
+                  defchan Ch <: e1of<2> (...) {}   defenum E {A,B};   defptype PS(pint a;)
 TEMPLATE          template<pint N; pbool f = true> defproc P(...) {}      instance: P<4,false> p;
+                  non-strict: template<pint W | pint VAL> ...   // array may mix VAL values
 INSTANTIATE       P p;   P p(a,b,c);   P p(.x=a,.y=b);   P arr[8];
 PUNCTUATION       header: ports ; or , separated, NO trailing sep;  defproc needs () even if empty
                   body: inst/conn/decl each end with ;  |  sub-blocks chp{}/prs{}/[ ]/*[ ] take NO ;
+                  methods { ... } goes LAST in a process body
   inside chp/hse/dflow & sym-sep replication: ; SEPARATES stmts (last stmt none)
                   prs/spec: whitespace between rules (no ; or ,)  | sizing: ; sep, no trailing
                   structural replication (i:N: <stmts>;): KEEPS trailing ;
@@ -1140,19 +1288,22 @@ REPLICATE         (i:N: body)  (;i:N: s)  (,i:N: s)  (&i:N: e)  (|i:N: e)  (+i:N
 SELECT/LOOP       [ g->S [] else->S ]     [| g->S |]     *[ g->S ]     *[S<-G]     [cond]
 CHP               x:=E   x+  x-   X!e   X?v   #A(probe)   log(...)   assert(e,s)
                   ; SEPARATES stmts — last stmt in a block/branch/loop has NO trailing ;
+                  dynamic channel I[c]?d: auto-rewritten (warning), -Wdynamic_channel_access:off
 EXPR              & | ~ ^   + - * / %   << >> >>>   < <= > >= = !=   (c?a:b)
                   x{b..a}  {e1,e2}  int(b) int(x,w) bool(x)  bitwidth(x)
 PRS               a&b -> c-    a&b => c-(comb)    a&b #> c-(C-elt)    a<w,l,flavor;fingers>
                   @label   passp/passn(g,s,d)   cap(n1,n2)   [keeper=0]   prs * { }   prs <s> { }
 DATAFLOW          a+b -> c   [n]/[n,init] buffers   {c} I->O0,O1   {c} I0,I1->O   {|}/{*}   c->*
 SPEC              exclhi/excllo  mk_exclhi  rand_init  hazard  timing a+:b-<[m]c+  timing a+->c-
-SIZING            unit_n<-W; p_n_mode<-1; leak_adjust<-1;  sig{-1};  sig{-5,lvt,2 ; +4,lvt,2}
+SIZING            unit_n<-W; p_n_mode<-1; sig{-1};  sig{-5,lvt,2 ; +4,lvt,2}
+                  leak default ON; `prs *` disables it (sizing leak_adjust<-0 unreliable here)
 IMPL/OVERRIDE     defproc Q <: P () +{ e1of2 l; } { }
+                  variant: after impl body: | P<A,4> => { ... }  (non-strict params only)
 INTERFACE/PTYPE   interface I(...);   defproc P(...) :> I { a->x } {}   ptype(I) t;   @P
 FUNC/MACRO        function f(pint x): pint { chp { self:=x+1 } }   macro m(int v) { in!v }
 DEBUG(elab)       {x=8:"msg"};   {a===b:"?"};   {a!==b:"?"};   ${ "log", i };
 DEBUG(sim)        log("%xv=0x", v, "%d n=", n)   // NOT printf: %x/%b/%d/%u prefixes the string BEFORE a value; text verbatim
-                  warn(s)   assert(e,s)   log_st()/log_p(...)/log_nl()   |  optional branch: [g->S []else->skip]
+                  warn(s)   assert(e,s)   log_st("")/log_p(...)/log_nl("")   |  [g->S []else->skip]
 NAMESPACE         namespace N { export defproc ... }   import "f.act";  import a::b;  open N;
 GLOBALS           bool Vdd, GND, Reset;   (from stdlib globals.act)
 ```
@@ -1169,8 +1320,14 @@ Language pages: `language:{start,introduction,types,types2,impl,interface,connec
 `language:types2:{proc,data,chan}`, `language:langs:{start,chp,hse,prs,dflow,refine,`
 `sizing,spec}` (note: dataflow's slug is **`dflow`**). Stdlib docs: `stdlib:start`,
 `std:`, `math:`, `globals`. Refresh the library with
-`git clone --depth 1 https://github.com/asyncvlsi/stdlib`.
+`git clone --depth 1 https://github.com/asyncvlsi/stdlib` (current upstream commit at the
+2026-12-11 refresh: `b35bc2e`).
 
-Other useful (not yet mirrored) topic namespaces referenced by the docs: `tools:` (actsim,
-prsim, prs2net, chp2prs), `config:` (netlist/runtime config), `asic:` (cells, timing),
-`stdoptions:` (common CLI flags like `-cnf`, `-ref`).
+Mirrored tool/config pages (raw DokuWiki under `act-reference/wiki/`):
+`tools:{start,actsim,prsim,prs2sim,netgen,chp2prs}`,
+`stdoptions:start`, `config:{start,netlist}`. Note the prs2net page is
+`tools:netgen` (`tools:prs2net` does not exist). **`prsim` is deprecated upstream** and
+reads a `aflat`-produced `.prs` file, not a `prs2sim` `.sim` file.
+
+Other useful (not yet mirrored) topic namespaces referenced by the docs: `asic:` (cells,
+timing), `intro_example:` (name mangling), `.interact:` (interactive ASIC flow).

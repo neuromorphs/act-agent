@@ -1,0 +1,197 @@
+====== prsim: Production rule simulation ======
+
+//**Note: prsim is now deprecated; please use [[tools:actsim|actsim]] instead.**//
+
+Before using ''prsim'' to simulate a set of production rules, they must first be flattened using ''aflat''. Assuming your production rules are in a file called ''circuit.act'', you would run:
+<code>
+aflat circuit.act > circuit.prs
+prsim circuit.prs
+</code>
+This will give you an interactive ''(Prsim)'' prompt. Type ''help'' to get a list of simulation commands.
+
+
+
+===== Standard Test Script =====
+
+When running ''prsim'', it is good practice to use a test ''.act'' file that looks something like this:
+<code>
+import "circuit.act";
+...
+... // your test setup
+
+bool Reset;
+
+prs {
+   Reset -> Vdd+
+   Reset -> GND-
+   Reset => _Reset-
+}
+</code>
+
+In this example, I've assumed that the circuit reset signals are the global variables ''Reset'' and ''_Reset'', and that both ''Vdd'' and ''GND'' are defined as globals for the power supplies. You should use the appropriate signals for your circuit there. The nice thing about this setup is that you can have a ''prsim'' script file that looks something like this:
+
+<code>
+random
+set Reset 1
+cycle
+status U
+... // watch various things
+set Reset 0
+cycle
+</code>
+
+===== Commands =====
+==== General ====
+
+<code>help</code>
+display a list of commands with short descriptions
+
+<code>exit</code>
+terminate
+
+<code>source <file></code>
+read in a script file and execute the commands within
+
+
+==== Timing ====
+
+<code>random [<min> <max>]</code>
+Set the random timing mode and optionally specify the default random timing bounds for all nodes.
+
+<code>random_seed <seed></code>
+set the seed for the random timing mode.
+
+<code>norandom</code>
+Set the deterministic timing mode.
+
+<code>random_excl on|off</code>
+turn on/off random exclhi/lo firings
+
+<code>after <n> <minu> <maxu> <mind> <maxd></code>
+For the random timing mode, set the random timing bounds for the up and down transitions for a specified node.
+
+
+==== Running Simulation ====
+
+<code>mode reset|run</code>
+set current running mode.
+^ Mode ^ Effect ^
+| ''reset'' | ''reset'' turns off weak interference warnings (node still becomes X). During chip initialization, there can be weak interference since the simulator assumes all nodes are initially X. Setting the mode to ''reset'' during the reset phase prevents these warnings from being printed to the screen. |
+| ''run'' | Warnings of weak interference are enabled. This should be the standard mode after the reset phase has completed. |
+
+
+<code>initialize</code>
+initialize the simulation, setting all nodes to ''X''.
+
+<code>step [<steps>]</code>
+simulate <steps> transitions (default is 1)
+
+<code>advance [<duration>]</code>
+simulate for <duration> units of simulation time (default is 1)
+
+<code>cycle [<node>]</code>
+simulate until the next transition on <node> (default is forever)
+
+<code>break <node></code>
+set a breakpoint on <node>
+
+<code>break-on-warn</code>
+toggles the break-on-warn flag which stops/doesn't stop simulation on instability or interference
+
+<code>exit-on-warn</code>
+like break-on-warn, but exits prsim
+
+
+==== Setting/Getting Node Values ====
+
+<code>set <variable> <value></code>
+set the node, bus, or vector <variable> to specified <value>
+
+<code>get <variable></code>
+get value of a node, bus, or vector <variable>
+
+<code>assert <variable> <value></code>
+assert that the node, bus, or vector <variable> is <value>
+
+<code>uget <n></code>
+get value of node <n> but report its canonical name
+
+<code>set_principal <n></code>
+select <n> as the canonical name for a node
+
+<code>watch <n></code>
+add watchpoint for <n>
+
+<code>unwatch <n></code>
+delete watchpoint for <n>
+
+<code>watchall</code>
+watch all nodes
+
+==== Debug ====
+
+<code>status 0|1|X [[^]str]</code>
+list all nodes with specified value, optional prefix/string match
+
+<code>pending</code>
+print the prsim pending event queue
+
+<code>alias <node></code>
+list all of the name aliases for <node>
+
+<code>fanin <node></code>
+print the production rules that drive <node>
+
+<code>fanin-get <node></code>
+print the production rules that drive <node> with the values of each expression and node in the guards evaluated.
+
+<code>fanout <node></code>
+print the set of nodes for which <node> appears in the guard of a driving production rule
+
+<code>chk-save <file></code>
+save a simulation checkpoint to <file>
+
+<code>chk-restore <file></code>
+restore simulation state from a checkpoint
+
+==== Tracing ====
+
+<code>dumptc <file></code>
+dump transition counts for nodes to <file>
+
+<code>pairtc</code>
+turns on <input/output> pair transition counts
+
+<code>trace <file> <time></code>
+Create atrace file for <time> duration
+
+<code>timescale <t></code>
+set time scale to <t> picoseconds for tracing
+
+==== ACT Attributes for simulation ====
+
+Attributes can be added to production rules specified in ACT as follows:
+<code>
+    prs {
+      [after=20] a & b #> c-
+    }
+</code>
+
+Attributes currently recognized by ''prsim'' are:
+
+^ Attribute ^ Meaning ^
+| after | used to set the delay in simulation time units for the production rule firing in non-random timing mode |
+| weak | if there is a ''weak'' attribute, it means the production rule has a weak drive and can be overridden by a stronger production rule during simulation |
+| unstab | if there is an ''unstab'' attribute, it means that the production rule may be unstable. ''prsim'' will suppress instability reporting on such rules |
+
+===== Large Files =====
+
+The output of ''aflat'' can be very large, and designs with millions of gates can easily generate multi-gigabyte output files. To reduce the file size, the ''prspack'' command compresses the output of ''aflat'' by taking all the signal names in the production rule file ASCII output and converting them into an integer, saving all the names in the file on disk in a separate //names file//. To use this, say:<code>
+   aflat circuit.act | prspack table > circuit.packprs
+</code>
+This creates a packed production rule file, as well as a number of files called ''table_idx.dat'', ''table_str.dat'', ''table_alias.dat'', and ''table_rev.dat''. These files are used to store alias information, strings, and hash tables to make it easy to access the names in the packed production rule output. These files can be used by ''prsim'' as follows:<code>
+   prsim -n table circuit.packprs
+</code>
+The ''-n'' command line argument specifies where ''prsim'' can find all the signal names from the production rule file.
+
+

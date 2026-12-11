@@ -1,0 +1,208 @@
+====== prs2net: automated netlist generation ======
+
+The tool ''prs2net'' can be used to automatically generate a hierarchical spice netlist from an ''.act'' file. Parameters that control defaults and the output format are specified in a [[config:netlist|configuration file]].
+
+The overall way the tool works is as follows. First, it reads in the ''.act'' file. This file is then "expanded", which means that all parameters are expanded out. This requires instances of cells in the top-level file. In general, it might make sense to have a file ''test.act'' that ''import''s the necessary act file and instantiates the top-level cell of interest. 
+
+Expanded versions of cells have their expanded template attached to their names. In the following example, after expansion, there are two cells: ''foo'' (the unexpanded cell), and ''foo<>'' (the expanded cell).
+<code>
+    defproc foo(bool a, b)
+    {
+      prs {
+        a => b-
+      }
+    }
+    
+    foo f;
+</code>
+If the instance ''foo f;'' were missing, then ''foo'' would not be expanded into ''foo<>'' (since it is not used).
+
+
+===== Basic Netlist Specification =====
+
+Production rules are syntactically translated into a netlist. The gate order is taken from left to right, where the power supply is the leftmost node and the output is the rightmost node. This means that the rule
+<code>
+   a & b -> c-
+</code>
+gets translated into a netlist that starts from ''GND'', then has transistors gated by ''a'' followed by ''b'', and the drain of the final transistor is connected to ''c''. The netlist corresponding to just this rule is given by:
+<code>
+  M0_ GND a #3 GND nch W=0.3U L=0.12U
+  M1_ #3 b c GND nch W=0.3U L=0.12U
+</code>
+(The details may vary depending on your configuration file.) A close examination shows the gate ordering ''a'' followed by ''b'', where ''a'' is closer to ''GND.''
+
+
+**Widths, Lengths, Flavors.** The width and length of any transistor can be specified using size specifiers. For the same rule above, we could specify a different width for ''a'' as follows:
+<code>
+  a<20> & b -> c-
+</code>
+This says the width of the transistor for ''a'' is 20 units (the multiplier is specified in the configuration file). Once a size specifier is provided, it is used by the expression until another specifier is seen. This is convenient, for example, when you need to specify that an entire stack uses the same width.
+
+Length specifiers can also be used to change the default length of a transistor. The same example with a longer transistor (length 5) is given by:
+<code>
+  a<20,5> & b -> c-
+</code>
+
+Finally, different transistor flavors can also be specified. The recognized flavors are specified in the ACT configuration file. Commonly used names are:
+   * ''svt'' : standard Vt
+   * ''lvt'' : low Vt
+   * ''hvt'' : high Vt
+
+The following shows how these can be used:
+<code>
+   a<20,lvt> & b<20> -> c-
+   q<10,5,hvt> & r<10,5> -> d-
+</code>
+In this example, the transistor gated by ''a'' is low Vt, while the one gated by ''q'' is high Vt. All others are standard Vt. Additional details are available in the [[language:langs:prs|prs sub-language]] documentation.
+
+
+**Pass Transistors.** Pass transistors are specified using ''passn'', ''passp'', and ''transgate''. These also take the same width/size/flavor specifiers as described above. The syntax of these three constructs is:
+   * ''passn(gate,src,drain)'': n-type pass transistor
+   * ''passp(gate,src,drain)'': p-type pass transistor
+   * ''transgate(ngate,pgate,src,drain)'': a transmission gate with ''ngate'' and ''pgate'' corresponding to the signals connected to the n-type and p-type transistor respectively (normally they will be complements of each other).
+Each of these can contain a size directive as shown in the examples below:
+<code>
+   prs {
+     passn<10,3> (g,s,d)
+     passp<10,4,lvt> (_g,s,d)
+   }
+</code>
+
+
+**Internal Precharges.** Precharges are only on internal nodes, and new internal nodes are only created with an ''&'' operator. So how about we say <code>
+  a &{+expr} b
+</code>
+for a precharge to ''Vdd'' (indicated by ''+''), and <code>
+  a &{-expr} b
+</code>
+for a precharge to ''GND'' (indicated by ''-''). Also, the type of the expression indicates which transistor type gets used. So, for instance <code>
+  a &{+en} b -> c-
+</code>
+specifies a precharge to ''Vdd'' with n-type transistors (since ''en'' is uninverted). The same precharge with p-type transistors would be written<code>
+  a &{+~_en} b -> c-
+</code>
+(assuming ''_en'' was the complement of ''en''.)
+
+
+===== Shared Gate Networks =====
+
+The syntax supports building arbitrary shared-gate networks. This can be done via //labels//, indicated with the ''@'' symbol. To illustrate, the following example
+builds a shared gate network:<code>
+ a & b -> @x-
+ ~@x & w -> r0-
+ ~@x & r -> r1-
+</code>
+The idea is that "@" is a label for the internal node. Note that @'s always appeared in the "wrong sense" in the production rule. The label ''@x'' should not be confused with a ''bool'' variable. This label is only internal to the production rule body.
+
+The second construct is<code>
+tree {
+  a & b & w -> r0-
+  a & b & r -> r1-
+}
+</code>
+This specifies maximal sharing, i.e. build the shared-gate network by maximal prefix-sharing within the group. Finally, we can limit the size of the prefix by specifying a sharing-limit as follows<code>
+tree<1> {
+  a & b & w -> r0-
+  a & b & r -> r1-
+}
+</code>
+
+===== Output handling  =====
+
+ACT supports name mangling to sanitize the output so that it can be accepted by third-party tools. Since the largest variability in supported names is in different versions of SPICE, the ''prs2net'' tool also accepts another configuration file option called ''net.mangle_chars'' that can be used to change the name mangling that is used only for the output of ''prs2net''. (The meaning of this configuration  parameter is the same as [[config:start#generic_configuration_settings|''act.mangle_chars'']].
+
+===== Details about sizing  =====
+
+How are device sizes selected by ''prs2net''? The details of exactly how the translation occurs is controlled by the [[config:netlist|netlist configuration]] file.  All widths and lengths are bound by the minimum and maximum width and length specified. Furthermore, any sizes computed will be rounded to be integer multiples of the manufacturing grid (in the lef/def section of the netlist configuration file).
+
+The details of how the transistors for each production rule is sized is below. Note that you can also have a [[language:langs:sizing|sizing]] body; the effect of the sizing body is to fill in the width, length, etc. specifiers for each transistor in the production rule prior to netlist generation; the rules shown below are always used.
+
+==== The gates ====
+
+Consider the production rule
+<code>
+~a | ~b -> c+
+a & b -> c-
+</code>
+
+No sizing specifiers are provided, so the transistors are sized using the standard p/n width and length  [[config:netlist#width_and_length_for_transistors|config]] parameters, which server as the default parameter value for selecting transistor sizes for gates.
+
+<code>
+~a<20> | ~b -> c+
+a<10> & b -> c-
+</code>
+In this example, the first p-type device for ''a'' has width 20 lambda. This size setting is "sticky" for the rule, so the same size is used for the p-type device for ''b''. This is a convenience feature, so you only need to specify a size once for a rule. Similarly all the n-type transistors will use 10 lambda as the width and the default length.
+
+Note that this sticky behavior is confined to an individual rule only; sizes are reset to the default values of the standard p/n width and length when a new production rule is processed.
+
+The same rules apply for lengths, the transistor flavor (default is the first flavor in the act flavor list), and number of fingers (default is 1).
+
+Other modifiers to the sizing are:
+    * Folding thresholds: the configuration file can specify folding thresholds. When the width of a transistor exceeds the threshold, multiple figures are automatically generated. 
+    * Discrete length: this specifies that only one length of transistor is supported.
+    * Length ranges: this specifies that only certain length ranges are supported.
+    * Leakage adjustment: this specifies a length value to be added to minimum length transistors.
+    * Fin width: this specifies that we are using a FinFET technology with the specified fin width. All widths are converted to an integer multiple of the fin width parameter.
+
+The rules for precisely how these modifiers are applied are detailed in the netlist [[config:netlist#width_and_length_for_transistors|configuration]] file.
+==== Staticizers/keepers ====
+
+Staticizers/keepers are auto-generated when a gate is determined to be state holding. There are attributes (below) that can modify what keepers are generated; here we describe the standard keeper generation approach.
+
+For a production rule, staticizers can be generated using combinational feedback or via weak inverters. The standard sizing used for the transistors in a staticizer is given by the [[config:netlist#staticizer_keeper_sizing|staticizer]] p/n width and length parameters. If using combinational feedback, then these sizes are used for all devices.
+
+When using weak inverters, the netlist generator computes the drive strength of the gate, using an effective resistance calculation. Specifically, resistance is computed in units of length/width for each transistor in the gate, and the worst path from the power supply to the output is selected. Note that this is a simple path-based algorithm, and it will not identify logically equivalent paths that operate in parallel and adjust the effective resistance accordingly. If the effective resistance calculation is not correct, it can be overridden using attributes (see below). The ''prs2net'' output reports the effective resistance computed for the gates in comments in the SPICE file generated.
+
+The strength of the weak feedback is determined based on the effective resistance of the opposing network. The ''p_n_ratio'' parameter is used to adjust for the fact that p-fets are opposing n-fets and and vice versa. Additionally, the ''weak_to_strong_ratio'' is used to determine how much weaker the weak inverter must be. The feedback inverter is also sized using the standard staticizer sizes, and it is weakened by connecting it in series with a long channel device that is always turned on.
+===== Attributes =====
+
+Attributes can be attached to a production rule or pass transistor/transmission gate
+using standard ''.act'' syntax. Some commonly used ones are:
+   * ''keeper=0'' : do not generate a keeper for this node, even if it looks like a state-holding gate.
+   * ''comb=1'' : use combinational feedback rather than a standard staticizer if the node is state-holding.
+   * ''output=v'' : used for pass transistors to force either the source, drain, or both to be labelled as an output. This is useful for the ''PININFO'' directive emitted by ''prs2net''. If the value ''v'' has bit zero set, then the source is marked as an output node. If ''v'' has bit one set, then the drain is marked as an output. By default, a node is considered an input if it does not have a production rule driving it.
+   * ''loadcap=v'' : sets the load capacitance on the output to be a the specified value in fF. This is used to override the default setting specified in the configuration file.
+
+
+The following shows how you can specify two C-elements, one with no staticizer, and another with combinational feedback.
+<code>
+    prs {
+      [keeper=0] a & b #> c-
+ 
+      [comb=1] p & q #> r-
+    }
+</code>
+
+Attributes  currently recognized by ''prs2net'' are:
+
+^ Attribute ^ Meaning ^
+| keeper | The production rules for a signal are analyzed to determine if the pull-up and pull-down networks are perfect complements of each other. If they aren't, then a keeper is generated. There are two common scenarios when this behavior is undesired: (i) the gate is intended to be dynamic, and so it is state-holding but a staticizer should not be generated. Set ''keeper'' to ''0'' for this behavior. (ii) the gate looks state-holding, but it is actually a combinational gate because certain inputs are supposed to be complements of each other. In this case, set ''keeper'' to ''2''. (iii) the gate is state-holding, is a C-element (uses ''#>''), is a two-input gate, and should use the H-topology C-element keeper structure. For this, set ''keeper'' to 3. Finally, ''keeper''=4 is used to indicate a half-staticizer where the signal is only staticized high, and ''keeper''=5 is used to indicate a half-staticizer where the signal is only staticized low. |
+| comb | If set to 1, uses combinational feedback rather than a weak inverter for the staticizer; if 0, uses a weak inverter instead of combinational feedback |
+| iskeeper | used to let prs2net know that the specified production rule is in fact the manually  specified staticizer/keeper circuit. prs2net labels transistors used for keepers in the spice netlist, and this attribute can be used to ensure that manually specified keepers are also labeled (with ''_keeper''). |
+| isckeeper | used to let prs2net know that the specified production rule is a combinational feedback style keeper circuit. These will be labeled with ''_ckeeper''. |
+| loadcap | sets the load capacitance on the output to be a the specified value in pF. This is used to override the default setting specified in the configuration file |
+| oresis | sets output resistance for node. This resistance is added in series to the output of the gate, and overrides the default from the prs2net configuration file |
+| output | used for pass transistors to force either the source, drain, or both to be labelled as an output. This is useful for the PININFO directive emitted by prs2net. If the value v has bit zero set, then the source is marked as an output node. If v has bit one set, then the drain is marked as an output. By default, a node is considered an input if it does not have a production rule driving it. |
+| N_reff | sets the n-stack effective resistance, overriding the default computed by prs2net. This is used to compute strengths of staticizers. The resistance for one transistor is computed as L/W where L and W are the length and width of the transistor respectively. |
+| P_reff | same as N_reff, except sets strength of p-stack |
+
+===== Back-annotation with parasitics =====
+
+Commercial circuit simulators provide built-in support for parasitic back-annotation. A popular file format for specifying parasitics (typically resistance and capacitance values) is [[https://en.wikipedia.org/wiki/Standard_Parasitic_Exchange_Format|SPEF]], which stands for Standard Parasitic Exchange Format (an IEEE standard). Since not all open-source circuit simulators include this back-annotation feature, the core ACT library includes built-in support for SPEF back-annotation.
+
+For this to work correctly, the SPICE netlist in question must match the circuit being extracted so that the parasitic extraction tool correctly generates the corresponding electrical node names. In the case of the ACT tools, the SPICE netlist that has to match the layout must be the SPICE netlist that is generated by ''prs2net.''
+
+To turn on this feature, configuration file options must be used to specify the SPEF file name for each ACT process where back-annotation is desired. For example, the configuration file<code>
+begin spef
+   string ::std::cells::INVX1<> "invx1.spef"
+end
+</code>informs the ACT netlist generator that the file ''invx1.spef'' is used for back-annotating the circuit for the specified cell. 
+
+It is useful to be able to turn on and off annotations. Once the SPEF file names have been properly configured, back-annotation can be turned on using the ''-a'' option to ''prs2net''. In annotation mode, the following comment is included in each subcircuit generated where the SPEF file was found:<code>
+* SPEF annotation: found
+</code>Otherwise, the following comment will be inserted:<code>
+* SPEF annotation: missing
+</code>
+These messages can be used to verify that back-annotation was properly configured.
+
+Since the back-annotated SPICE file is in generic SPICE format, this feature can be used to run circuit simulations with separately extracted parasitics in SPEF format in conjunction with any circuit simulator.

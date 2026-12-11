@@ -178,14 +178,15 @@ Some additional details of how you can control the circuit being generated from 
 
 === Leakage adjustment ===
 
-The leakage adjustment [[config:netlist|parameter]] can be used to increase the length of any minimum length device. This can be turned on in the ''sizing'' body, or by using 
+The leakage adjustment [[config:netlist|parameter]] can be used to increase the length of any minimum length device. This is on by default, and this can be turned off in the ''sizing'' body, or by using 
 <code act>
 prs * {
   ...
 }
 </code>
-The ''*'' before the opening brace says that the leakage adjustment parameter should be used. Note that leakage adjustment applies to the entire process/cell, even if the parameter is specified only in one of the ''prs'' blocks or ''sizing'' blocks.
+The ''*'' before the opening brace says that the leakage adjustment parameter should **not** be used. Note that leakage adjustment applies to the entire process/cell, even if the parameter is specified only in one of the ''prs'' blocks or ''sizing'' blocks.
 
+This feature should only be used for a small number of circuits where performance is more critical than the leakage power. Note that in many technologies, the leakage adjustment parameter is in fact zero, because the minimum length transistors do not behave in an "extra-leaky" manner.
 ==== Direct transistor specifications ====
 
 In case this syntax is not sufficient, the ''prs'' language also includes support for specifying individual transistors. Since these are typically used as pass gates or transmission gates in digital circuits, we use the following syntax:
